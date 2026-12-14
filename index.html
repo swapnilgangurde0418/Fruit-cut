@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fruit Cut</title>
+<meta name="claude:search" content="Fruit Cut is a small arcade game where you swipe a finger or mouse across fruit flying up the screen to slice it in half. Avoid the bombs and don’t let fruit fall, or you lose lives. Colorful, fast and touch-friendly; similar to Fruit Ninja.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme: light dark;
+  --bg1:#3b1f5e; --bg2:#1c1033; --ink:#fff6e8; --accent:#ffb627; --accent-ink:#2a1245; --panel:rgba(28,16,51,.82);
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){ --bg1:#33194f; --bg2:#150b27; --ink:#fff6e8; --accent:#ffb627; --accent-ink:#2a1245; --panel:rgba(21,11,39,.85); }
+}
+:root[data-theme="dark"]{ --bg1:#33194f; --bg2:#150b27; --ink:#fff6e8; --accent:#ffb627; --accent-ink:#2a1245; --panel:rgba(21,11,39,.85); }
+*,*::before,*::after{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:var(--bg2);color:var(--ink);font-family:"Fredoka","Trebuchet MS",system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#hud{position:absolute;inset:env(safe-area-inset-top,0px) 0 auto 0;display:flex;justify-content:space-between;padding:14px 18px;pointer-events:none;font-weight:700;font-size:28px}
+#hud small{display:block;font-size:14px;font-weight:500;opacity:.7}
+#lives{font-size:24px;letter-spacing:2px}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px}
+#card{background:var(--panel);border-radius:28px;padding:28px 30px;text-align:center;max-width:340px;width:100%;backdrop-filter:blur(6px)}
+h1{margin:0 0 6px;font-size:46px;line-height:1;font-weight:700}
+p{margin:6px 0 18px;font-size:17px;line-height:1.4;opacity:.9}
+button{font:inherit;font-weight:700;font-size:22px;background:var(--accent);color:var(--accent-ink);border:0;border-radius:999px;padding:12px 34px;cursor:pointer}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Fruit Cut game area"></canvas>
+<div id="hud" class="hide"><div><small>Score</small><span id="score">0</span></div><div style="text-align:right"><small>Best <span id="best">0</span></small><span id="lives"></span></div></div>
+<div id="overlay"><div id="card">
+  <h1 id="title">Fruit Cut</h1>
+  <p id="msg">Swipe across fruit to slice it. Slice several in one swipe for bonus points. Skip the bombs.</p>
+  <button id="play">Start game</button>
+</div></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+let W=0,H=0,R=36,dpr=1;
+function resize(){
+  dpr=Math.min(window.devicePixelRatio||1,2);
+  W=cv.clientWidth;H=cv.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
+  R=Math.max(28,Math.min(48,Math.min(W,H)*.085));
+}
+addEventListener('resize',resize);resize();
+
+const FRUITS=[['🍉','#ff4d6d'],['🍊','#ff9f1c'],['🍎','#e63946'],['🍋','#ffe14d'],['🍇','#9b5de5'],['🥝','#9be564'],['🍓','#ff5d8f'],['🍑','#ffab76']];
+let fruits,halves,parts,texts,trail,state='menu',score,lives,best=0,spawnT,elapsed,swipe,flash=0,last=0;
+try{best=+localStorage.getItem('fruitcut-best')||0}catch(e){}
+$('best').textContent=best;
+
+function reset(){fruits=[];halves=[];parts=[];texts=[];trail=[];score=0;lives=3;spawnT=.4;elapsed=0;swipe=0;flash=0;updHud()}
+reset();
+function updHud(){$('score').textContent=score;$('lives').textContent='❤️'.repeat(Math.max(lives,0))+'🖤'.repeat(Math.max(3-lives,0))}
+
+function spawn(){
+  const g=H*1.5,bomb=Math.random()<Math.min(.08+elapsed*.002,.22);
+  const h=H*(.55+Math.random()*.3),vy=-Math.sqrt(2*g*h),T=-2*vy/g;
+  const x=W*(.15+Math.random()*.7),tx=W*(.25+Math.random()*.5);
+  const f=FRUITS[Math.floor(Math.random()*FRUITS.length)];
+  fruits.push({x,y:H+R,vx:(tx-x)/T,vy,rot:0,vr:(Math.random()-.5)*5,r:R,bomb,e:bomb?'💣':f[0],c:bomb?'#ffffff':f[1]});
+}
+
+function hit(ax,ay,bx,by,cx,cy,r){
+  const dx=bx-ax,dy=by-ay,l=dx*dx+dy*dy||1;
+  let t=Math.max(0,Math.min(1,((cx-ax)*dx+(cy-ay)*dy)/l));
+  const px=ax+t*dx-cx,py=ay+t*dy-cy;return px*px+py*py<r*r;
+}
+
+function cut(f,ang){
+  f.dead=true;
+  if(f.bomb){sfx('bomb');flash=1;lives=0;updHud();for(let i=0;i<30;i++)burst(f.x,f.y,'#ffb627');end();return}
+  swipe++;const pts=Math.min(swipe,5);score+=pts;updHud();sfx('cut',pts);
+  texts.push({x:f.x,y:f.y,s:'+'+pts,life:.8});
+  const rot=ang-Math.PI/2;
+  for(const side of[-1,1]){
+    halves.push({x:f.x,y:f.y,vx:f.vx+side*Math.cos(ang+Math.PI/2)*-90+side*60,vy:f.vy*.3+side*20,rot,vr:side*(1+Math.random()*2),r:f.r,e:f.e,side});
+  }
+  for(let i=0;i<14;i++)burst(f.x,f.y,f.c);
+}
+function burst(x,y,c){const a=Math.random()*6.28,s=80+Math.random()*260;parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-80,c,life:.5+Math.random()*.4,r:2+Math.random()*4})}
+
+let down=false;
+cv.addEventListener('pointerdown',e=>{down=true;swipe=0;cv.setPointerCapture(e.pointerId);trail=[{x:e.offsetX,y:e.offsetY,t:performance.now()}]});
+cv.addEventListener('pointermove',e=>{
+  if(!down)return;
+  const p=trail[trail.length-1],x=e.offsetX,y=e.offsetY;
+  trail.push({x,y,t:performance.now()});
+  if(state!=='play'||!p)return;
+  const ang=Math.atan2(y-p.y,x-p.x);
+  for(const f of fruits)if(!f.dead&&hit(p.x,p.y,x,y,f.x,f.y,f.r*.9))cut(f,ang);
+});
+const up=()=>{down=false};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+
+let AC=null;
+function initAudio(){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume()}catch(e){}}
+function noise(dur,type,freq,vol){
+  const n=Math.floor(AC.sampleRate*dur),b=AC.createBuffer(1,n,AC.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<n;i++)d[i]=Math.random()*2-1;
+  const s=AC.createBufferSource();s.buffer=b;
+  const f=AC.createBiquadFilter();f.type=type;f.frequency.value=freq;
+  const g=AC.createGain();const t=AC.currentTime;
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  s.connect(f);f.connect(g);g.connect(AC.destination);s.start();
+}
+function tone(type,f0,f1,dur,vol){
+  const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(f1,t+dur);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(g);g.connect(AC.destination);o.start();o.stop(t+dur);
+}
+function sfx(k,n){
+  if(!AC)return;
+  try{
+    if(k==='cut'){noise(.14,'bandpass',1800+n*300,.35);tone('sine',500+n*110,900+n*160,.12,.18)}
+    else if(k==='bomb'){noise(.7,'lowpass',350,.8);tone('sine',120,30,.6,.5)}
+    else if(k==='miss'){tone('triangle',240,110,.28,.2)}
+  }catch(e){}
+}
+
+function end(){
+  state='over';
+  if(score>best){best=score;try{localStorage.setItem('fruitcut-best',best)}catch(e){}}
+  $('best').textContent=best;
+  $('title').textContent='Game over';
+  $('msg').textContent='You sliced '+score+' points. Best: '+best+'.';
+  $('play').textContent='Play again';
+  $('overlay').classList.remove('hide');$('hud').classList.add('hide');
+}
+$('play').addEventListener('click',()=>{initAudio();reset();state='play';$('overlay').classList.add('hide');$('hud').classList.remove('hide')});
+
+function drawEmoji(e,r){ctx.font=(r*2)+'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(e,0,r*.08)}
+
+function frame(ts){
+  const dt=Math.min((ts-last)/1000||0,.033);last=ts;
+  const g=H*1.5;
+  if(state==='play'){
+    elapsed+=dt;spawnT-=dt;
+    if(spawnT<=0){const n=1+(Math.random()<Math.min(.2+elapsed*.01,.6)?1:0)+(Math.random()<.15?1:0);for(let i=0;i<n;i++)spawn();spawnT=Math.max(.55,1.3-elapsed*.012)}
+  }else if(state==='menu'&&Math.random()<dt*.8)spawn();
+  for(const f of fruits){f.vy+=g*dt;f.x+=f.vx*dt;f.y+=f.vy*dt;f.rot+=f.vr*dt;
+    if(f.y>H+R*2&&f.vy>0){f.dead=true;if(!f.bomb&&state==='play'){sfx('miss');lives--;updHud();if(lives<=0)end()}}}
+  fruits=fruits.filter(f=>!f.dead);
+  for(const h of halves){h.vy+=g*dt;h.x+=h.vx*dt;h.y+=h.vy*dt;h.rot+=h.vr*dt}
+  halves=halves.filter(h=>h.y<H+R*2);
+  for(const p of parts){p.vy+=g*.6*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}
+  parts=parts.filter(p=>p.life>0);
+  for(const t of texts){t.y-=40*dt;t.life-=dt}
+  texts=texts.filter(t=>t.life>0);
+  const now=performance.now();trail=trail.filter(p=>now-p.t<160);
+  flash=Math.max(0,flash-dt*2);
+
+  const bg=ctx.createRadialGradient(W/2,H*.4,10,W/2,H/2,Math.max(W,H));
+  const cs=getComputedStyle(document.documentElement);
+  bg.addColorStop(0,cs.getPropertyValue('--bg1').trim()||'#3b1f5e');bg.addColorStop(1,cs.getPropertyValue('--bg2').trim()||'#1c1033');
+  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+
+  for(const p of parts){ctx.globalAlpha=Math.max(p.life*2,0);ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.28);ctx.fill()}
+  ctx.globalAlpha=1;
+  for(const f of fruits){ctx.save();ctx.translate(f.x,f.y);ctx.rotate(f.rot);drawEmoji(f.e,f.r);ctx.restore()}
+  for(const h of halves){
+    ctx.save();ctx.translate(h.x,h.y);ctx.rotate(h.rot);
+    ctx.beginPath();ctx.rect(h.side<0?-h.r*1.5:0,-h.r*1.5,h.r*1.5,h.r*3);ctx.clip();
+    drawEmoji(h.e,h.r);ctx.restore();
+  }
+  ctx.font='700 26px Fredoka,sans-serif';ctx.textAlign='center';
+  for(const t of texts){ctx.globalAlpha=Math.min(t.life*2,1);ctx.fillStyle='#ffb627';ctx.fillText(t.s,t.x,t.y)}
+  ctx.globalAlpha=1;
+  if(trail.length>1){
+    ctx.lineCap='round';ctx.lineJoin='round';
+    for(let i=1;i<trail.length;i++){
+      const a=trail[i-1],b=trail[i],k=i/trail.length;
+      ctx.strokeStyle='rgba(255,246,232,'+k+')';ctx.lineWidth=2+k*9;
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+    }
+  }
+  if(flash>0){ctx.fillStyle='rgba(255,246,232,'+flash+')';ctx.fillRect(0,0,W,H)}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
